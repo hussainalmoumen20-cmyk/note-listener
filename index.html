@@ -1,0 +1,293 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live note listener</title>
+<meta name="claude:search" content="A live pitch detector that listens through the microphone or to an audio file and shows the musical note being played the moment it sounds. A large note name with a tuner needle sits beside a scrolling piano roll that draws each note as a bar against a keyboard. Works like a chromatic tuner combined with a real-time melody transcriber.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#121212);--ink:light-dark(#151515,#f2f2f2);--mute:light-dark(#6b6b6b,#9a9a9a);
+--panel:light-dark(#f2f2f0,#1c1c1c);--line:light-dark(#dcdcd8,#2c2c2c);
+--hot:#ff4d2e;--ok:#14a89a;--white-key:light-dark(#ffffff,#2a2a2a);--black-key:light-dark(#e9e9e6,#1a1a1a)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+header{display:flex;flex-wrap:wrap;align-items:center;gap:12px 20px;padding:16px clamp(16px,3vw,32px);max-width:1240px;margin:auto}
+h1{font:500 22px/1.1 Outfit,sans-serif;margin:0;flex:1 1 auto}
+button,select,input{font:inherit;font-size:16px;color:inherit}
+button{min-height:44px;padding:0 18px;border-radius:999px;border:1px solid var(--line);background:var(--panel);cursor:pointer;font-weight:600}
+button.go{background:var(--hot);border-color:var(--hot);color:#fff}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid var(--ok);outline-offset:2px}
+main{max-width:1240px;margin:auto;padding:0 clamp(16px,3vw,32px) 32px;display:grid;grid-template-columns:minmax(0,340px) minmax(0,1fr);gap:20px}
+@media(max-width:760px){main{grid-template-columns:minmax(0,1fr)}}
+.card{background:var(--panel);border-radius:20px;padding:20px}
+#now{display:flex;flex-direction:column;align-items:center;text-align:center;gap:6px}
+#note{font:700 clamp(96px,16vw,148px)/1 Outfit,sans-serif;letter-spacing:-.03em;display:flex;align-items:flex-start}
+#note sub{font-size:.36em;font-weight:500;margin-top:.9em;color:var(--mute);vertical-align:baseline}
+#note.off{color:var(--line)}
+#hz{color:var(--mute);font-variant-numeric:tabular-nums;font-size:15px}
+.meter{position:relative;width:100%;height:64px;margin-top:8px}
+.meter .scale{position:absolute;inset:auto 0 18px;height:2px;background:var(--line)}
+.meter .zone{position:absolute;left:45%;width:10%;bottom:12px;height:14px;background:var(--ok);opacity:.25;border-radius:4px}
+.meter .tick{position:absolute;bottom:0;font-size:12px;color:var(--mute);transform:translateX(-50%)}
+#needle{position:absolute;left:50%;bottom:12px;width:4px;height:46px;margin-left:-2px;border-radius:2px;background:var(--mute);transition:transform 40ms linear,background-color 80ms}
+#cents{font-variant-numeric:tabular-nums;font-weight:600;min-height:1.5em}
+#rollwrap{padding:0;overflow:hidden;position:relative;min-height:340px}
+#roll{display:block;width:100%;height:100%;position:absolute;inset:0}
+#trail{grid-column:1/-1;display:flex;gap:8px;overflow-x:auto;padding:4px 0;min-height:52px;align-items:center}
+#trail span{flex:none;padding:8px 14px;border-radius:12px;background:var(--panel);font:500 18px/1 Outfit,sans-serif}
+#trail span:last-child{background:var(--hot);color:#fff}
+#trail em{color:var(--mute);font-style:normal;font-size:15px}
+.controls{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:16px 24px;align-items:end}
+label{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--mute);font-weight:500}
+select,input[type=number]{min-height:44px;border-radius:10px;border:1px solid var(--line);background:var(--bg);padding:0 10px}
+input[type=number]{width:96px}
+input[type=range]{width:160px;min-height:44px;accent-color:var(--hot)}
+#status{grid-column:1/-1;color:var(--mute);font-size:14px;margin:0}
+#status b{color:var(--ink)}
+#file{display:none}
+audio{grid-column:1/-1;width:100%;display:none}
+audio.on{display:block}
+#lat{font-variant-numeric:tabular-nums}
+@media(prefers-reduced-motion:reduce){#needle{transition:none}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Live note listener</h1>
+  <button id="mic" class="go">Start listening</button>
+  <button id="pick">Open audio file</button>
+  <input id="file" type="file" accept="audio/*">
+</header>
+<main>
+  <section id="now" class="card" aria-live="polite">
+    <div id="note" class="off">–</div>
+    <div id="hz">Waiting for sound</div>
+    <div class="meter" aria-hidden="true">
+      <div class="zone"></div><div class="scale"></div><div id="needle"></div>
+      <span class="tick" style="left:0%">−50</span><span class="tick" style="left:50%">0</span><span class="tick" style="left:100%">+50</span>
+    </div>
+    <div id="cents"></div>
+  </section>
+  <section id="rollwrap" class="card"><canvas id="roll"></canvas></section>
+  <div id="trail"><em>Notes you play will line up here.</em></div>
+  <audio id="player" controls></audio>
+  <div class="controls">
+    <label>Range
+      <select id="range">
+        <option value="2048">Full: bass and up (from 47 Hz)</option>
+        <option value="1024">Fast: melody (from 94 Hz)</option>
+      </select>
+    </label>
+    <label>Note names
+      <select id="names"><option value="en">C D E</option><option value="sol">Do Re Mi</option></select>
+    </label>
+    <label>A4 tuning (Hz)<input id="a4" type="number" min="400" max="480" step="1" value="440"></label>
+    <label>Sensitivity<input id="sens" type="range" min="0" max="100" value="60"></label>
+  </div>
+  <p id="status">Press <b>Start listening</b> and allow the microphone. Analysis delay: <span id="lat">—</span></p>
+</main>
+<script>
+{
+// ---------- pitch detector: McLeod Pitch Method via FFT, runs on the audio thread ----------
+const WORKLET = `
+class Pitch extends AudioWorkletProcessor{
+  constructor(){super();this.setN(2048);this.port.onmessage=e=>{if(e.data.N)this.setN(e.data.N)}}
+  setN(N){this.N=N;this.hop=N>1024?256:128;this.ring=new Float32Array(N);this.w=0;this.cnt=0;this.filled=0;
+    this.x=new Float32Array(N);const M=N*2;this.M=M;this.re=new Float64Array(M);this.im=new Float64Array(M);
+    this.nsdf=new Float32Array(N/2+2);this.cos=new Float64Array(M/2);this.sin=new Float64Array(M/2);
+    for(let i=0;i<M/2;i++){this.cos[i]=Math.cos(2*Math.PI*i/M);this.sin[i]=Math.sin(2*Math.PI*i/M)}
+    this.rev=new Uint32Array(M);const bits=Math.log2(M);for(let i=0;i<M;i++){let r=0,v=i;for(let b=0;b<bits;b++){r=(r<<1)|(v&1);v>>=1}this.rev[i]=r}}
+  fft(inv){const{re,im,M,rev,cos,sin}=this;
+    for(let i=0;i<M;i++){const j=rev[i];if(j>i){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
+    for(let s=2;s<=M;s<<=1){const h=s>>1,step=M/s;
+      for(let i=0;i<M;i+=s)for(let k=0;k<h;k++){const c=cos[k*step],sn=inv?sin[k*step]:-sin[k*step];
+        const a=i+k,b=a+h,tr=re[b]*c-im[b]*sn,ti=re[b]*sn+im[b]*c;re[b]=re[a]-tr;im[b]=im[a]-ti;re[a]+=tr;im[a]+=ti}}}
+  analyze(){const{N,x,re,im,nsdf,M}=this;
+    for(let i=0;i<N;i++)x[i]=this.ring[(this.w+i)%N];
+    re.fill(0);im.fill(0);for(let i=0;i<N;i++)re[i]=x[i];
+    this.fft(false);for(let k=0;k<M;k++){re[k]=re[k]*re[k]+im[k]*im[k];im[k]=0}this.fft(true);
+    const r0=re[0]/M,rms=Math.sqrt(r0/N),maxLag=N/2;
+    let m=2*r0;nsdf[0]=1;
+    for(let t=1;t<=maxLag;t++){m-=x[t-1]*x[t-1]+x[N-t]*x[N-t];nsdf[t]=m>1e-12?2*(re[t]/M)/m:0}
+    let p=0;while(p<maxLag&&nsdf[p]>0)p++;
+    const peaks=[];let bi=-1,bv=0;
+    for(let t=p;t<maxLag;t++){const v=nsdf[t];
+      if(v>0){if(v>bv){bv=v;bi=t}}else if(bi>=0){peaks.push(bi);bi=-1;bv=0}}
+    if(bi>=0&&bi<maxLag-1)peaks.push(bi);
+    let f=0,c=0;
+    if(peaks.length){let hi=0;for(const k of peaks)hi=Math.max(hi,nsdf[k]);
+      const th=hi*0.9;let t=peaks.find(k=>nsdf[k]>=th);
+      const a=nsdf[t-1],b=nsdf[t],d=nsdf[t+1],den=a-2*b+d;let dt=den?0.5*(a-d)/den:0;if(Math.abs(dt)>1)dt=0;
+      f=sampleRate/(t+dt);c=b-0.25*(a-d)*dt}
+    this.port.postMessage({f,c,rms,t:currentTime})}
+  process(ins){const ch=ins[0]&&ins[0][0];if(!ch)return true;
+    const N=this.N;for(let i=0;i<ch.length;i++){this.ring[this.w]=ch[i];this.w=(this.w+1)%N}
+    this.filled=Math.min(N,this.filled+ch.length);this.cnt+=ch.length;
+    if(this.cnt>=this.hop&&this.filled>=N){this.cnt=0;this.analyze()}
+    return true}
+}
+registerProcessor('pitch',Pitch);`;
+
+const $=id=>document.getElementById(id);
+const EN=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B'];
+const SOL=['Do','Do♯','Re','Re♯','Mi','Fa','Fa♯','Sol','Sol♯','La','La♯','Si'];
+const BLACK=[1,3,6,8,10];
+
+let ctx,node,micSrc,fileSrc,stream;
+const st={N:2048,names:'en',a4:440,sens:60};
+try{Object.assign(st,JSON.parse(localStorage.getItem('note-listener')||'{}'))}catch(e){}
+$('range').value=st.N;$('names').value=st.names;$('a4').value=st.a4;$('sens').value=st.sens;
+const save=()=>{try{localStorage.setItem('note-listener',JSON.stringify(st))}catch(e){}};
+
+const nameOf=n=>(st.names==='sol'?SOL:EN)[((n%12)+12)%12];
+const octOf=n=>Math.floor(n/12)-1;
+
+function showLatency(){
+  if(!ctx){$('lat').textContent='—';return}
+  const win=st.N/2/ctx.sampleRate,base=(ctx.baseLatency||0),hop=(st.N>1024?256:128)/ctx.sampleRate;
+  $('lat').textContent=`about ${Math.round((win+base+hop)*1000)} ms (window ${Math.round(st.N/ctx.sampleRate*1000)} ms, updates every ${(hop*1000).toFixed(1)} ms)`;
+}
+
+async function ensureCtx(){
+  if(ctx)return;
+  const c=new (window.AudioContext||window.webkitAudioContext)({latencyHint:'interactive'});
+  try{await c.audioWorklet.addModule(URL.createObjectURL(new Blob([WORKLET],{type:'application/javascript'})))}
+  catch(_){await c.audioWorklet.addModule('data:application/javascript;base64,'+btoa(unescape(encodeURIComponent(WORKLET))))}
+  ctx=c;
+  node=new AudioWorkletNode(ctx,'pitch',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1]});
+  node.port.postMessage({N:+st.N});
+  node.port.onmessage=e=>onFrame(e.data);
+  node.connect(ctx.destination); // outputs silence; keeps the node running
+  showLatency();
+}
+
+function status(html){$('status').innerHTML=html+' Analysis delay: <span id="lat"></span>';showLatency()}
+
+$('mic').onclick=async()=>{
+  try{
+    if(stream){stopMic();return}
+    await ensureCtx();await ctx.resume();
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,latency:0}});
+    micSrc=ctx.createMediaStreamSource(stream);micSrc.connect(node);
+    $('mic').textContent='Stop listening';$('mic').classList.remove('go');
+    status('<b>Listening.</b> Play or sing a note.');
+  }catch(err){console.warn(err);
+    const denied=err&&(err.name==='NotAllowedError'||err.name==='SecurityError'||err.name==='NotFoundError');
+    status(denied?'<b>The microphone is blocked here.</b> Allow microphone access, or open this page directly in your browser. You can also use <b>Open audio file</b>.'
+      :'<b>Audio could not start in this browser.</b> Try a recent Chrome, Edge, Firefox or Safari.');
+  }
+};
+function stopMic(){stream.getTracks().forEach(t=>t.stop());micSrc&&micSrc.disconnect();stream=null;
+  $('mic').textContent='Start listening';$('mic').classList.add('go');status('Stopped.')}
+
+$('pick').onclick=()=>$('file').click();
+$('file').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  await ensureCtx();await ctx.resume();
+  const p=$('player');p.src=URL.createObjectURL(f);p.classList.add('on');
+  if(!fileSrc){fileSrc=ctx.createMediaElementSource(p);fileSrc.connect(node);fileSrc.connect(ctx.destination)}
+  try{await p.play()}catch(_){}
+  status(`<b>Playing ${f.name.replace(/[&<>"']/g,'')}.</b> Works best with one instrument or voice at a time.`);
+};
+
+$('range').onchange=e=>{st.N=+e.target.value;save();node&&node.port.postMessage({N:st.N});showLatency()};
+$('names').onchange=e=>{st.names=e.target.value;save();rebuildTrail()};
+$('a4').onchange=e=>{const v=+e.target.value;if(v>=400&&v<=480){st.a4=v;save()}};
+$('sens').oninput=e=>{st.sens=+e.target.value;save()};
+
+// ---------- interpreting frames ----------
+const hist=[];          // {t, m (float midi or null), n (stable note or null)}
+const trail=[];         // recent distinct notes
+let cand=null,candCount=0,cur=null,silent=0,smCents=0;
+
+function onFrame({f,c,rms}){
+  const gate=0.02*Math.pow(10,-(st.sens/100)*2.3);   // slider: higher = quieter sounds count
+  const now=performance.now();
+  if(!f||rms<gate||c<0.8||f<40||f>4200){
+    if(++silent>=4&&cur!==null){cur=null;cand=null;showNote(null)}
+    hist.push({t:now,m:null,n:null});return}
+  silent=0;
+  const m=69+12*Math.log2(f/st.a4),n=Math.round(m),cents=(m-n)*100;
+  if(n===cand)candCount++;else{cand=n;candCount=1}
+  if(n!==cur&&(candCount>=2||c>0.95)){cur=n;pushTrail(n)}
+  hist.push({t:now,m,n:cur});
+  if(cur===n){smCents=smCents*0.6+cents*0.4;showNote(n,f,smCents)}
+}
+
+function showNote(n,f,cents){
+  const el=$('note');
+  if(n===null){el.className='off';el.textContent='–';$('hz').textContent='Waiting for sound';$('cents').textContent='';
+    $('needle').style.transform='translateX(0)';$('needle').style.background='var(--mute)';return}
+  el.className='';el.innerHTML=`${nameOf(n)}<sub>${octOf(n)}</sub>`;
+  $('hz').textContent=`${f.toFixed(1)} Hz`;
+  const w=$('needle').parentElement.clientWidth;
+  $('needle').style.transform=`translateX(${(Math.max(-50,Math.min(50,cents))/100)*w}px)`;
+  const ok=Math.abs(cents)<10;
+  $('needle').style.background=ok?'var(--ok)':'var(--hot)';
+  $('cents').textContent=ok?'In tune':(cents>0?`${Math.round(cents)} cents sharp`:`${Math.round(-cents)} cents flat`);
+}
+
+function pushTrail(n){trail.push(n);if(trail.length>40)trail.shift();rebuildTrail()}
+function rebuildTrail(){
+  if(!trail.length)return;
+  const t=$('trail');t.innerHTML=trail.map(n=>`<span>${nameOf(n)}${octOf(n)}</span>`).join('');
+  t.scrollLeft=t.scrollWidth}
+
+// ---------- piano roll ----------
+const cv=$('roll'),g=cv.getContext('2d');
+let W=0,H=0,center=60;
+const SPAN=26,SECS=6,KEYS=46;
+const resize=()=>{const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;W=r.width;H=r.height;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0)};
+const ro=new ResizeObserver(resize);ro.observe(cv);
+
+let colors={};const probe=document.createElement('i');probe.style.display='none';document.body.append(probe);
+const col=v=>{probe.style.color=`var(${v})`;return getComputedStyle(probe).color};
+const readColors=()=>{colors={wk:col('--white-key'),bk:col('--black-key'),line:col('--line'),mute:col('--mute'),ink:col('--ink'),hot:'#ff4d2e',ok:'#14a89a'}};
+readColors();new MutationObserver(readColors).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change',readColors);
+
+function draw(){
+  requestAnimationFrame(draw);
+  if(!W)return;
+  const now=performance.now();
+  while(hist.length&&now-hist[0].t>SECS*1000+500)hist.shift();
+  // follow the music: centre on recent notes
+  const recent=hist.filter(h=>h.n!==null&&now-h.t<1500);
+  if(recent.length){const avg=recent.reduce((s,h)=>s+h.n,0)/recent.length;center+=(avg-center)*0.05}
+  const lo=center-SPAN/2,rowH=H/SPAN,y=m=>H-(m-lo+0.5)*rowH,x=t=>KEYS+(W-KEYS)*(1-(now-t)/(SECS*1000));
+  g.clearRect(0,0,W,H);
+  for(let n=Math.floor(lo)-1;n<=Math.ceil(lo+SPAN)+1;n++){
+    const blk=BLACK.includes(((n%12)+12)%12),yy=y(n)-rowH/2;
+    g.fillStyle=blk?colors.bk:colors.wk;g.fillRect(KEYS,yy,W-KEYS,rowH);
+    if(n%12===0){g.fillStyle=colors.line;g.fillRect(KEYS,yy+rowH-1,W-KEYS,1)}
+    // keyboard
+    g.fillStyle=n===cur?colors.hot:(blk?'#151515':'#f4f4f2');
+    g.fillRect(0,yy+0.5,blk?KEYS*0.62:KEYS,rowH-1);
+    if(n%12===0&&rowH>9){g.fillStyle=n===cur?'#fff':'#666';g.font='600 11px Inter,sans-serif';g.textBaseline='middle';
+      g.fillText(nameOf(n)+octOf(n),KEYS*0.66>30?4:2,yy+rowH/2)}
+  }
+  g.fillStyle=colors.line;g.fillRect(KEYS,0,1,H);
+  // note bars
+  let s=null;
+  const flush=(e)=>{if(!s)return;const x0=x(s.t),x1=x(e),yy=y(s.n)-rowH/2+1;
+    g.fillStyle=s.n===cur&&e===now?colors.hot:colors.ok;g.globalAlpha=0.85;
+    g.beginPath();g.roundRect?g.roundRect(x0,yy,Math.max(2,x1-x0),rowH-2,Math.min(4,rowH/3)):g.rect(x0,yy,Math.max(2,x1-x0),rowH-2);g.fill();g.globalAlpha=1;
+    if(x1-x0>34&&rowH>12){g.fillStyle='#fff';g.font='600 11px Inter,sans-serif';g.textBaseline='middle';g.fillText(nameOf(s.n)+octOf(s.n),x0+5,yy+rowH/2-1)}
+    s=null};
+  for(const h of hist){if(h.n===null){flush(h.t);continue}if(!s||s.n!==h.n){flush(h.t);s={n:h.n,t:h.t}}}
+  flush(s&&cur===s.n&&now-hist[hist.length-1].t<100?now:(hist.length?hist[hist.length-1].t:now));
+  // exact pitch line
+  g.strokeStyle=colors.ink;g.globalAlpha=0.55;g.lineWidth=1.5;g.beginPath();let pen=false;
+  for(const h of hist){if(h.m===null){pen=false;continue}const px=x(h.t),py=y(h.m);pen?g.lineTo(px,py):g.moveTo(px,py);pen=true}
+  g.stroke();g.globalAlpha=1;
+  g.fillStyle=colors.hot;g.fillRect(W-2,0,2,H);
+}
+requestAnimationFrame(draw);
+}
+</script>
+</body>
+</html>
