@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live note listener</title>
-<meta name="claude:search" content="A live pitch detector that listens through the microphone or to an audio file and shows the musical note being played the moment it sounds. A large note name with a tuner needle sits beside a realistic piano keyboard: the key being played lights up and each note rises as a bar above its key. Works like a chromatic tuner combined with a falling-notes piano trainer.">
+<meta name="claude:search" content="A live pitch detector that listens through the microphone or to an audio file and shows the musical note being played the moment it sounds. A large note name with a tuner needle sits beside a realistic piano keyboard: the key being played lights up and each note rises as a bar above its key. A piano mode recognises several notes at once and names chords such as C major or A minor seven. Works like a chromatic tuner combined with a falling-notes piano trainer.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -28,6 +28,8 @@ main{max-width:1240px;margin:auto;padding:0 clamp(16px,3vw,32px) 32px;display:gr
 #note{font:700 clamp(96px,16vw,148px)/1 Outfit,sans-serif;letter-spacing:-.03em;display:flex;align-items:flex-start}
 #note sub{font-size:.36em;font-weight:500;margin-top:.9em;color:var(--mute);vertical-align:baseline}
 #note.off{color:var(--line)}
+#note.many{font-size:clamp(40px,7vw,56px);margin:.5em 0}
+.meter.hide,#cents.hide{visibility:hidden}
 #hz{color:var(--mute);font-variant-numeric:tabular-nums;font-size:15px}
 .meter{position:relative;width:100%;height:64px;margin-top:8px}
 .meter .scale{position:absolute;inset:auto 0 18px;height:2px;background:var(--line)}
@@ -66,7 +68,7 @@ audio.on{display:block}
   <section id="now" class="card" aria-live="polite">
     <div id="note" class="off">–</div>
     <div id="hz">Waiting for sound</div>
-    <div class="meter" aria-hidden="true">
+    <div class="meter" id="meter" aria-hidden="true">
       <div class="zone"></div><div class="scale"></div><div id="needle"></div>
       <span class="tick" style="left:0%">−50</span><span class="tick" style="left:50%">0</span><span class="tick" style="left:100%">+50</span>
     </div>
@@ -76,10 +78,11 @@ audio.on{display:block}
   <div id="trail"><em>Notes you play will line up here.</em></div>
   <audio id="player" controls></audio>
   <div class="controls">
-    <label>Range
-      <select id="range">
-        <option value="2048">Full: bass and up (from 47 Hz)</option>
-        <option value="1024">Fast: melody (from 94 Hz)</option>
+    <label>Instrument
+      <select id="mode">
+        <option value="full">Voice or one instrument</option>
+        <option value="fast">One instrument, fastest (from 94 Hz)</option>
+        <option value="piano">Piano: chords and several notes</option>
       </select>
     </label>
     <label>Note names
@@ -94,20 +97,29 @@ audio.on{display:block}
 {
 // ---------- pitch detector: McLeod Pitch Method via FFT, runs on the audio thread ----------
 const WORKLET = `
+const OV=[12,19,24,28,31,34,36];
 class Pitch extends AudioWorkletProcessor{
-  constructor(){super();this.setN(2048);this.port.onmessage=e=>{if(e.data.N)this.setN(e.data.N)}}
-  setN(N){this.N=N;this.hop=N>1024?256:128;this.ring=new Float32Array(N);this.w=0;this.cnt=0;this.filled=0;
-    this.x=new Float32Array(N);const M=N*2;this.M=M;this.re=new Float64Array(M);this.im=new Float64Array(M);
-    this.nsdf=new Float32Array(N/2+2);this.cos=new Float64Array(M/2);this.sin=new Float64Array(M/2);
+  constructor(){super();this.a4=440;this.cfg('full');
+    this.port.onmessage=e=>{const d=e.data;if(d.a4)this.a4=d.a4;if(d.mode)this.cfg(d.mode)}}
+  cfg(mode){const poly=mode==='piano',N=poly?4096:mode==='fast'?1024:2048,M=N*2;
+    this.poly=poly;this.N=N;this.M=M;this.hop=poly?512:N>1024?256:128;
+    this.ring=new Float32Array(N);this.w=0;this.cnt=0;this.filled=0;this.x=new Float32Array(N);
+    this.re=new Float64Array(M);this.im=new Float64Array(M);this.nsdf=new Float32Array(N/2+2);
+    this.cos=new Float64Array(M/2);this.sin=new Float64Array(M/2);
     for(let i=0;i<M/2;i++){this.cos[i]=Math.cos(2*Math.PI*i/M);this.sin[i]=Math.sin(2*Math.PI*i/M)}
-    this.rev=new Uint32Array(M);const bits=Math.log2(M);for(let i=0;i<M;i++){let r=0,v=i;for(let b=0;b<bits;b++){r=(r<<1)|(v&1);v>>=1}this.rev[i]=r}}
+    this.rev=new Uint32Array(M);const bits=Math.log2(M);for(let i=0;i<M;i++){let r=0,v=i;for(let b=0;b<bits;b++){r=(r<<1)|(v&1);v>>=1}this.rev[i]=r}
+    if(poly){this.win=new Float32Array(N);for(let i=0;i<N;i++)this.win[i]=0.5-0.5*Math.cos(2*Math.PI*i/(N-1));
+      this.mag=new Float32Array(M/2+1);this.cs=new Float64Array(M/2+2);
+      this.pf=new Float32Array(600);this.pa=new Float32Array(600);
+      this.mi=new Int16Array(24);this.bi=new Int16Array(24)}}
   fft(inv){const{re,im,M,rev,cos,sin}=this;
     for(let i=0;i<M;i++){const j=rev[i];if(j>i){let t=re[i];re[i]=re[j];re[j]=t;t=im[i];im[i]=im[j];im[j]=t}}
     for(let s=2;s<=M;s<<=1){const h=s>>1,step=M/s;
       for(let i=0;i<M;i+=s)for(let k=0;k<h;k++){const c=cos[k*step],sn=inv?sin[k*step]:-sin[k*step];
         const a=i+k,b=a+h,tr=re[b]*c-im[b]*sn,ti=re[b]*sn+im[b]*c;re[b]=re[a]-tr;im[b]=im[a]-ti;re[a]+=tr;im[a]+=ti}}}
-  analyze(){const{N,x,re,im,nsdf,M}=this;
-    for(let i=0;i<N;i++)x[i]=this.ring[(this.w+i)%N];
+  analyze(){const{N,x}=this;for(let i=0;i<N;i++)x[i]=this.ring[(this.w+i)%N];this.poly?this.analyzePoly():this.analyzeMono()}
+  // one note: McLeod Pitch Method
+  analyzeMono(){const{N,x,re,im,nsdf,M}=this;
     re.fill(0);im.fill(0);for(let i=0;i<N;i++)re[i]=x[i];
     this.fft(false);for(let k=0;k<M;k++){re[k]=re[k]*re[k]+im[k]*im[k];im[k]=0}this.fft(true);
     const r0=re[0]/M,rms=Math.sqrt(r0/N),maxLag=N/2;
@@ -123,7 +135,38 @@ class Pitch extends AudioWorkletProcessor{
       const th=hi*0.9;let t=peaks.find(k=>nsdf[k]>=th);
       const a=nsdf[t-1],b=nsdf[t],d=nsdf[t+1],den=a-2*b+d;let dt=den?0.5*(a-d)/den:0;if(Math.abs(dt)>1)dt=0;
       f=sampleRate/(t+dt);c=b-0.25*(a-d)*dt}
-    this.port.postMessage({f,c,rms,t:currentTime})}
+    this.port.postMessage({f,c,rms})}
+  // several notes: spectral peaks -> harmonic salience per piano key -> pick best, cancel its partials, repeat
+  sal(f0,np){const{pf,pa,mi}=this,H=Math.min(20,Math.floor(6000/f0));let s=0,n=0,low=false;
+    for(let h=1;h<=H;h++){const t=h*f0,lo=t*0.972,hi=t*(1.03+0.0006*h);
+      let a=0,b=np;while(a<b){const c=(a+b)>>1;if(pf[c]<lo)a=c+1;else b=c}
+      let j=-1,best=0;for(let k=a;k<np&&pf[k]<=hi;k++)if(pa[k]>best){best=pa[k];j=k}
+      mi[h]=j;if(j>=0){s+=best*(f0+27)/(t+320);n++;if(h<=2)low=true}}
+    this.H=H;return(!low||(n<2&&f0<1500))?0:s}
+  analyzePoly(){const{N,x,re,im,M,win,mag,cs,pf,pa}=this;
+    let e=0;for(let i=0;i<N;i++)e+=x[i]*x[i];const rms=Math.sqrt(e/N);
+    if(rms<2e-4){this.port.postMessage({poly:[],rms});return}
+    re.fill(0);im.fill(0);for(let i=0;i<N;i++)re[i]=x[i]*win[i];this.fft(false);
+    const bin=sampleRate/M,K=Math.min(M/2-2,Math.floor(6200/bin));let mx=0;
+    for(let k=0;k<=K+1;k++){mag[k]=Math.hypot(re[k],im[k]);if(mag[k]>mx)mx=mag[k];cs[k+1]=cs[k]+mag[k]}
+    let np=0;const R=40;
+    for(let k=2;k<=K&&np<600;k++){const v=mag[k];if(v<=mag[k-1]||v<mag[k+1]||v<mx*0.004)continue;
+      const lo=Math.max(0,k-R),hi=Math.min(K,k+R);if(v<2.2*(cs[hi+1]-cs[lo])/(hi-lo+1))continue;
+      const a=Math.log(mag[k-1]+1e-12),b=Math.log(v),c=Math.log(mag[k+1]+1e-12),den=a-2*b+c,d=den?0.5*(a-c)/den:0;
+      pf[np]=(k+d)*bin;pa[np]=Math.sqrt(Math.exp(b-0.25*(a-c)*d));np++}
+    const notes=[],used=new Uint8Array(128),floor=Math.sqrt(mx)*0.12;let s1=0;
+    for(let it=0;it<6;it++){let best=-1,bs=0,bH=0;
+      for(let m=21;m<=108;m++){if(used[m])continue;let s=this.sal(this.a4*Math.pow(2,(m-69)/12),np);
+        for(const d of notes)if(OV.includes(m-d))s*=0.6; // sits on an overtone of a note already found
+        if(s>bs){bs=s;best=m;bH=this.H;this.bi.set(this.mi)}}
+      if(best<0||bs<floor||(it&&bs<s1*0.2))break;
+      if(!it)s1=bs;notes.push(best);used[best]=1;
+      // spectral smoothness: remove only what this note plausibly owns, keep shared partials for other notes
+      const A=[];for(let h=1;h<=bH;h++)A[h]=this.bi[h]>=0?pa[this.bi[h]]:0;
+      for(let h=1;h<=bH;h++){const j=this.bi[h];if(j<0)continue;
+        let sum=0,c=0;for(let q=h-1;q<=h+1;q++)if(q>=1&&q<=bH){sum+=A[q];c++}
+        pa[j]=Math.max(0,pa[j]-Math.min(A[h],sum/c*1.2))}}
+    this.port.postMessage({poly:notes,rms})}
   process(ins){const ch=ins[0]&&ins[0][0];if(!ch)return true;
     const N=this.N;for(let i=0;i<ch.length;i++){this.ring[this.w]=ch[i];this.w=(this.w+1)%N}
     this.filled=Math.min(N,this.filled+ch.length);this.cnt+=ch.length;
@@ -138,9 +181,10 @@ const SOL=['Do','Do♯','Re','Re♯','Mi','Fa','Fa♯','Sol','Sol♯','La','La�
 const BLACK=[1,3,6,8,10];
 
 let ctx,node,micSrc,fileSrc,stream;
-const st={N:2048,names:'en',a4:440,sens:60};
+const st={mode:'full',names:'en',a4:440,sens:60};
 try{Object.assign(st,JSON.parse(localStorage.getItem('note-listener')||'{}'))}catch(e){}
-$('range').value=st.N;$('names').value=st.names;$('a4').value=st.a4;$('sens').value=st.sens;
+if(!['full','fast','piano'].includes(st.mode))st.mode=st.N==1024?'fast':'full';delete st.N;
+$('mode').value=st.mode;$('names').value=st.names;$('a4').value=st.a4;$('sens').value=st.sens;
 const save=()=>{try{localStorage.setItem('note-listener',JSON.stringify(st))}catch(e){}};
 
 const nameOf=n=>(st.names==='sol'?SOL:EN)[((n%12)+12)%12];
@@ -148,8 +192,9 @@ const octOf=n=>Math.floor(n/12)-1;
 
 function showLatency(){
   if(!ctx){$('lat').textContent='—';return}
-  const win=st.N/2/ctx.sampleRate,base=(ctx.baseLatency||0),hop=(st.N>1024?256:128)/ctx.sampleRate;
-  $('lat').textContent=`about ${Math.round((win+base+hop)*1000)} ms (window ${Math.round(st.N/ctx.sampleRate*1000)} ms, updates every ${(hop*1000).toFixed(1)} ms)`;
+  const N={full:2048,fast:1024,piano:4096}[st.mode],sr=ctx.sampleRate,hop=(st.mode==='piano'?512:N>1024?256:128)/sr;
+  const ms=(N/2/sr+(ctx.baseLatency||0)+hop*(st.mode==='piano'?2:1))*1000;
+  $('lat').textContent=`about ${Math.round(ms)} ms (window ${Math.round(N/sr*1000)} ms, updates every ${(hop*1000).toFixed(1)} ms)`;
 }
 
 async function ensureCtx(){
@@ -159,7 +204,7 @@ async function ensureCtx(){
   catch(_){await c.audioWorklet.addModule('data:application/javascript;base64,'+btoa(unescape(encodeURIComponent(WORKLET))))}
   ctx=c;
   node=new AudioWorkletNode(ctx,'pitch',{numberOfInputs:1,numberOfOutputs:1,outputChannelCount:[1]});
-  node.port.postMessage({N:+st.N});
+  node.port.postMessage({mode:st.mode,a4:st.a4});
   node.port.onmessage=e=>onFrame(e.data);
   node.connect(ctx.destination); // outputs silence; keeps the node running
   showLatency();
@@ -174,7 +219,7 @@ $('mic').onclick=async()=>{
     stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false,latency:0}});
     micSrc=ctx.createMediaStreamSource(stream);micSrc.connect(node);
     $('mic').textContent='Stop listening';$('mic').classList.remove('go');
-    status('<b>Listening.</b> Play or sing a note.');
+    status(st.mode==='piano'?'<b>Listening.</b> Play a note or a chord.':'<b>Listening.</b> Play or sing a note.');
   }catch(err){console.warn(err);
     const denied=err&&(err.name==='NotAllowedError'||err.name==='SecurityError'||err.name==='NotFoundError');
     status(denied?'<b>The microphone is blocked here.</b> Allow microphone access, or open this page directly in your browser. You can also use <b>Open audio file</b>.'
@@ -191,35 +236,92 @@ $('file').onchange=async e=>{
   const p=$('player');p.src=URL.createObjectURL(f);p.classList.add('on');
   if(!fileSrc){fileSrc=ctx.createMediaElementSource(p);fileSrc.connect(node);fileSrc.connect(ctx.destination)}
   try{await p.play()}catch(_){}
-  status(`<b>Playing ${f.name.replace(/[&<>"']/g,'')}.</b> Works best with one instrument or voice at a time.`);
+  status(`<b>Playing ${f.name.replace(/[&<>"']/g,'')}.</b> ${st.mode==='piano'?'Piano mode: chords are shown by name.':'Works best with one instrument or voice at a time.'}`);
 };
 
-$('range').onchange=e=>{st.N=+e.target.value;save();node&&node.port.postMessage({N:st.N});showLatency()};
+$('mode').onchange=e=>{st.mode=e.target.value;save();node&&node.port.postMessage({mode:st.mode});resetState();resize();showLatency()};
 $('names').onchange=e=>{st.names=e.target.value;save();rebuildTrail()};
-$('a4').onchange=e=>{const v=+e.target.value;if(v>=400&&v<=480){st.a4=v;save()}};
+$('a4').onchange=e=>{const v=+e.target.value;if(v>=400&&v<=480){st.a4=v;save();node&&node.port.postMessage({a4:v})}};
 $('sens').oninput=e=>{st.sens=+e.target.value;save()};
 
 // ---------- interpreting frames ----------
-const hist=[];          // {t, m (float midi or null), n (stable note or null)}
-const trail=[];         // recent distinct notes
-let cand=null,candCount=0,cur=null,silent=0,smCents=0;
+const hist=[];          // {t, m (exact pitch, single mode) , ns (notes sounding)}
+const trail=[];         // recent notes or chords, as text-ready items {n} or {notes}
+let cand=null,candCount=0,cur=null,silent=0,smCents=0,act=[];
+const on=new Uint8Array(128),miss=new Uint8Array(128),seen=new Uint8Array(128);
+const gateLevel=()=>0.02*Math.pow(10,-(st.sens/100)*2.3);   // slider: higher = quieter sounds count
 
-function onFrame({f,c,rms}){
-  const gate=0.02*Math.pow(10,-(st.sens/100)*2.3);   // slider: higher = quieter sounds count
+function resetState(){cur=null;cand=null;act=[];trail.length=0;on.fill(0);miss.fill(0);seen.fill(0);showNote(null)}
+function onFrame(d){d.poly?onPoly(d):onMono(d)}
+
+function onMono({f,c,rms}){
+  if(st.mode==='piano')return;
   const now=performance.now();
-  if(!f||rms<gate||c<0.8||f<40||f>4200){
-    if(++silent>=4&&cur!==null){cur=null;cand=null;showNote(null)}
-    hist.push({t:now,m:null,n:null});return}
+  if(!f||rms<gateLevel()||c<0.8||f<40||f>4200){
+    if(++silent>=4&&cur!==null){cur=null;cand=null;act=[];showNote(null)}
+    hist.push({t:now,m:null,ns:act});return}
   silent=0;
   const m=69+12*Math.log2(f/st.a4),n=Math.round(m),cents=(m-n)*100;
   if(n===cand)candCount++;else{cand=n;candCount=1}
-  if(n!==cur&&(candCount>=2||c>0.95)){cur=n;pushTrail(n)}
-  hist.push({t:now,m,n:cur});
+  if(n!==cur&&(candCount>=2||c>0.95)){cur=n;act=[n];pushTrail([n])}
+  hist.push({t:now,m,ns:act});
   if(cur===n){smCents=smCents*0.6+cents*0.4;showNote(n,f,smCents)}
 }
 
+// piano: a key turns on after 3 frames in a row (~32 ms), off after 3 missed frames.
+// Right at a strike the sound is noisy, so new keys wait until the attack has passed.
+let pending=0,gap=true,lastRms=0;
+function onPoly({poly,rms}){
+  if(st.mode!=='piano')return;
+  const now=performance.now(),loud=rms>=gateLevel()*0.7,attack=rms>lastRms*1.8&&rms>gateLevel();
+  lastRms=rms*0.5+lastRms*0.5;
+  const present=new Set(loud?poly:[]);
+  for(let m=21;m<=108;m++){
+    if(present.has(m)){miss[m]=0;if(!attack&&seen[m]<255)seen[m]++;if(seen[m]>=3)on[m]=1}
+    else{seen[m]=0;if(on[m]&&++miss[m]>=3)on[m]=0}}
+  const next=[];for(let m=21;m<=108;m++)if(on[m])next.push(m);
+  const changed=next.join()!==act.join();
+  if(next.some(m=>!act.includes(m)))pending=now;
+  act=next;cur=act.length?act[0]:null;
+  if(!act.length){gap=true;pending=0}
+  hist.push({t:now,m:null,ns:act});
+  if(changed)showChord(act);
+  // add to the history row once the chord has settled for ~160 ms
+  if(pending&&now-pending>=160){pending=0;
+    const lab=label(act),prev=trail.length?label(trail[trail.length-1]):'';
+    if(gap||lab!==prev)pushTrail(act);gap=false}
+}
+
+// ---------- chord names ----------
+const CH=[['',[0,4,7]],['m',[0,3,7]],['7',[0,4,7,10]],['maj7',[0,4,7,11]],['m7',[0,3,7,10]],['dim',[0,3,6]],['aug',[0,4,8]],
+  ['sus4',[0,5,7]],['sus2',[0,2,7]],['6',[0,4,7,9]],['m6',[0,3,7,9]],['m7♭5',[0,3,6,10]],['dim7',[0,3,6,9]],['add9',[0,2,4,7]],
+  ['9',[0,2,4,7,10]],['maj9',[0,2,4,7,11]],['m9',[0,2,3,7,10]],['7',[0,4,10]],['maj7',[0,4,11]],['m7',[0,3,10]],['(5)',[0,7]]];
+function chordName(notes){
+  const pcs=[...new Set(notes.map(n=>n%12))].sort((a,b)=>a-b);if(pcs.length<2)return null;
+  const bass=Math.min(...notes)%12;let best=null;
+  for(const r of pcs){const iv=pcs.map(p=>(p-r+12)%12).sort((a,b)=>a-b).join();
+    for(const [q,t] of CH)if(t.join()===iv){const score=(r===bass?2:0)-CH.findIndex(c=>c[0]===q)*0.01;
+      if(!best||score>best.score)best={r,q,score};break}}
+  if(!best)return null;
+  return nameOf(best.r)+best.q+(best.r!==bass?'/'+nameOf(bass):'');
+}
+const label=ns=>ns.length===1?nameOf(ns[0])+octOf(ns[0]):(chordName(ns)||ns.map(n=>nameOf(n)+octOf(n)).join(' '));
+
+function showChord(ns){
+  if(!ns.length){showNote(null);return}
+  const el=$('note');$('meter').classList.add('hide');$('cents').classList.add('hide');
+  el.style.fontSize='';
+  if(ns.length===1){el.className='';el.innerHTML=`${nameOf(ns[0])}<sub>${octOf(ns[0])}</sub>`;
+    $('hz').textContent=`${(st.a4*2**((ns[0]-69)/12)).toFixed(1)} Hz`;return}
+  const name=chordName(ns);
+  el.className=name?'':'many';el.textContent=name||ns.map(n=>nameOf(n)+octOf(n)).join(' ');
+  if(name)el.style.fontSize=Math.min(148,Math.max(48,($('now').clientWidth-40)*1.55/name.length))+'px';
+  $('hz').textContent=ns.map(n=>nameOf(n)+octOf(n)).join(' · ');
+}
+
 function showNote(n,f,cents){
-  const el=$('note');
+  const el=$('note');el.style.fontSize='';
+  $('meter').classList.toggle('hide',st.mode==='piano');$('cents').classList.toggle('hide',st.mode==='piano');
   if(n===null){el.className='off';el.textContent='–';$('hz').textContent='Waiting for sound';$('cents').textContent='';
     $('needle').style.transform='translateX(0)';$('needle').style.background='var(--mute)';return}
   el.className='';el.innerHTML=`${nameOf(n)}<sub>${octOf(n)}</sub>`;
@@ -231,18 +333,19 @@ function showNote(n,f,cents){
   $('cents').textContent=ok?'In tune':(cents>0?`${Math.round(cents)} cents sharp`:`${Math.round(-cents)} cents flat`);
 }
 
-function pushTrail(n){trail.push(n);if(trail.length>40)trail.shift();rebuildTrail()}
+function pushTrail(ns){trail.push(ns.slice());if(trail.length>40)trail.shift();rebuildTrail()}
 function rebuildTrail(){
   if(!trail.length)return;
-  const t=$('trail');t.innerHTML=trail.map(n=>`<span>${nameOf(n)}${octOf(n)}</span>`).join('');
+  const t=$('trail');t.innerHTML=trail.map(ns=>`<span>${label(ns)}</span>`).join('');
   t.scrollLeft=t.scrollWidth}
+showNote(null);
 
 // ---------- piano: real keyboard at the bottom, notes rise from their keys ----------
 const cv=$('roll'),g=cv.getContext('2d');
 let W=0,H=0,lowC=48,octs=3;
 const SECS=5,WI=[0,0,1,1,2,3,3,4,4,5,5,6]; // white-key index inside an octave
 const resize=()=>{const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;W=r.width;H=r.height;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0);
-  octs=Math.max(2,Math.min(5,Math.floor(W/(7*30))));lowC=60-12*Math.floor(octs/2)};
+  octs=Math.max(2,Math.min(5,Math.floor(W/(7*30))));if(st.mode==='piano'&&W<520)octs=Math.max(octs,3);lowC=60-12*Math.floor(octs/2)};
 const ro=new ResizeObserver(resize);ro.observe(cv);
 
 let colors={};const probe=document.createElement('i');probe.style.display='none';document.body.append(probe);
@@ -268,21 +371,22 @@ function draw(){
   const now=performance.now();
   while(hist.length&&now-hist[0].t>SECS*1000+500)hist.shift();
   // keep the played note on screen, moving a whole octave at a time
-  if(cur!==null){while(cur<lowC)lowC-=12;while(cur>lowC+octs*12)lowC+=12}
+  if(act.length){const lo=act[0],hi=act[act.length-1];
+    if(lo<lowC||hi>lowC+octs*12){lowC=12*Math.floor(lo/12);if(hi>lowC+octs*12&&hi-lo<=octs*12)lowC=12*Math.ceil((hi-octs*12)/12)}}
   const G=geo(),top=H-G.kh,yT=t=>top*(1-(now-t)/(SECS*1000)),inR=n=>n>=lowC&&n<=G.hi;
   g.clearRect(0,0,W,H);
   // lanes above the keys
   for(let n=lowC;n<=G.hi;n++){const k=G.key(n);
     if(isBlack(n)){g.fillStyle=colors.bk;g.fillRect(k.x,0,k.w,top)}
     else{g.fillStyle=colors.line;g.globalAlpha=n%12===0?1:0.45;g.fillRect(k.x,0,1,top);g.globalAlpha=1}}
-  // note bars
-  let s=null;
-  const flush=e=>{if(!s)return;if(inR(s.n)){const k=G.key(s.n),y0=yT(s.t),y1=yT(e),pad=isBlack(s.n)?1:Math.max(2,G.ww*0.12),live=s.n===cur&&e===now;
-      g.fillStyle=live?colors.hot:colors.ok;rr(k.x+pad,y0,k.w-pad*2,Math.max(3,y1-y0),Math.min(6,k.w/3));
-      if(y1-y0>22&&k.w>=18){g.fillStyle='#fff';g.font=`600 ${k.w>26?12:10}px Inter,sans-serif`;g.textAlign='center';g.textBaseline='top';g.fillText(nameOf(s.n),k.x+k.w/2,y0+5);g.textAlign='start'}}
-    s=null};
-  for(const h of hist){if(h.n===null){flush(h.t);continue}if(!s||s.n!==h.n){flush(h.t);s={n:h.n,t:h.t}}}
-  flush(s&&cur===s.n&&hist.length&&now-hist[hist.length-1].t<100?now:(hist.length?hist[hist.length-1].t:now));
+  // note bars: one bar per note per stretch of frames it sounded in
+  const open=new Map(),last=hist.length?hist[hist.length-1]:null,liveEnd=last&&now-last.t<100;
+  const bar=(n,t0,t1,live)=>{if(!inR(n))return;const k=G.key(n),y0=yT(t0),y1=yT(t1),pad=isBlack(n)?1:Math.max(2,G.ww*0.12);
+    g.fillStyle=live?colors.hot:colors.ok;rr(k.x+pad,y0,k.w-pad*2,Math.max(3,y1-y0),Math.min(6,k.w/3));
+    if(y1-y0>22&&k.w>=18){g.fillStyle='#fff';g.font=`600 ${k.w>26?12:10}px Inter,sans-serif`;g.textAlign='center';g.textBaseline='top';g.fillText(nameOf(n),k.x+k.w/2,y0+5);g.textAlign='start'}};
+  for(const h of hist){for(const [n,t0] of open)if(!h.ns.includes(n)){bar(n,t0,h.t,false);open.delete(n)}
+    for(const n of h.ns)if(!open.has(n))open.set(n,h.t)}
+  for(const [n,t0] of open){const live=liveEnd&&act.includes(n);bar(n,t0,live?now:last.t,live)}
   // exact pitch trace
   g.strokeStyle=colors.ink;g.globalAlpha=0.5;g.lineWidth=1.5;g.beginPath();let pen=false;
   for(const h of hist){if(h.m===null||!inR(Math.round(h.m))){pen=false;continue}
@@ -290,18 +394,18 @@ function draw(){
   g.stroke();g.globalAlpha=1;
   // keyboard: white keys
   g.fillStyle='#2a2a2a';g.fillRect(0,top,W,G.kh);
-  for(let n=lowC;n<=G.hi;n++){if(isBlack(n))continue;const k=G.key(n),on=n===cur;
+  for(let n=lowC;n<=G.hi;n++){if(isBlack(n))continue;const k=G.key(n),on=act.includes(n);
     g.fillStyle=on?colors.hot:'#fbfbf9';rr(k.x+0.75,top+2,k.w-1.5,G.kh-3,[0,0,5,5]);
     if(!on){g.fillStyle='rgba(0,0,0,.07)';g.fillRect(k.x+0.75,top+G.kh-9,k.w-1.5,6)}
     const isC=n%12===0;if(isC||G.ww>=22){g.fillStyle=on?'#fff':(isC?'#222':'#8a8a8a');
       g.font=`${isC?700:500} ${G.ww>=30?13:11}px Inter,sans-serif`;g.textAlign='center';g.textBaseline='bottom';
       g.fillText(isC?nameOf(n)+octOf(n):nameOf(n),k.x+k.w/2,top+G.kh-12);g.textAlign='start'}}
   // black keys on top
-  for(let n=lowC;n<=G.hi;n++){if(!isBlack(n))continue;const k=G.key(n),on=n===cur,bh=G.kh*0.62;
+  for(let n=lowC;n<=G.hi;n++){if(!isBlack(n))continue;const k=G.key(n),on=act.includes(n),bh=G.kh*0.62;
     g.fillStyle=on?colors.hot:'#141414';rr(k.x,top,k.w,bh,[0,0,4,4]);
     if(!on){g.fillStyle='rgba(255,255,255,.12)';g.fillRect(k.x+k.w*0.18,top+bh-7,k.w*0.64,3)}}
   // felt strip where notes meet the keys
-  g.fillStyle=cur!==null?colors.hot:'#8b1d12';g.fillRect(0,top-3,W,4);
+  g.fillStyle=act.length?colors.hot:'#8b1d12';g.fillRect(0,top-3,W,4);
 }
 requestAnimationFrame(draw);
 }
