@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live note listener</title>
-<meta name="claude:search" content="A live pitch detector that listens through the microphone or to an audio file and shows the musical note being played the moment it sounds. A large note name with a tuner needle sits beside a scrolling piano roll that draws each note as a bar against a keyboard. Works like a chromatic tuner combined with a real-time melody transcriber.">
+<meta name="claude:search" content="A live pitch detector that listens through the microphone or to an audio file and shows the musical note being played the moment it sounds. A large note name with a tuner needle sits beside a realistic piano keyboard: the key being played lights up and each note rises as a bar above its key. Works like a chromatic tuner combined with a falling-notes piano trainer.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;500;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -35,7 +35,7 @@ main{max-width:1240px;margin:auto;padding:0 clamp(16px,3vw,32px) 32px;display:gr
 .meter .tick{position:absolute;bottom:0;font-size:12px;color:var(--mute);transform:translateX(-50%)}
 #needle{position:absolute;left:50%;bottom:12px;width:4px;height:46px;margin-left:-2px;border-radius:2px;background:var(--mute);transition:transform 40ms linear,background-color 80ms}
 #cents{font-variant-numeric:tabular-nums;font-weight:600;min-height:1.5em}
-#rollwrap{padding:0;overflow:hidden;position:relative;min-height:340px}
+#rollwrap{padding:0;overflow:hidden;position:relative;min-height:400px}
 #roll{display:block;width:100%;height:100%;position:absolute;inset:0}
 #trail{grid-column:1/-1;display:flex;gap:8px;overflow-x:auto;padding:4px 0;min-height:52px;align-items:center}
 #trail span{flex:none;padding:8px 14px;border-radius:12px;background:var(--panel);font:500 18px/1 Outfit,sans-serif}
@@ -237,11 +237,12 @@ function rebuildTrail(){
   const t=$('trail');t.innerHTML=trail.map(n=>`<span>${nameOf(n)}${octOf(n)}</span>`).join('');
   t.scrollLeft=t.scrollWidth}
 
-// ---------- piano roll ----------
+// ---------- piano: real keyboard at the bottom, notes rise from their keys ----------
 const cv=$('roll'),g=cv.getContext('2d');
-let W=0,H=0,center=60;
-const SPAN=26,SECS=6,KEYS=46;
-const resize=()=>{const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;W=r.width;H=r.height;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0)};
+let W=0,H=0,lowC=48,octs=3;
+const SECS=5,WI=[0,0,1,1,2,3,3,4,4,5,5,6]; // white-key index inside an octave
+const resize=()=>{const r=cv.getBoundingClientRect(),d=devicePixelRatio||1;W=r.width;H=r.height;cv.width=W*d;cv.height=H*d;g.setTransform(d,0,0,d,0,0);
+  octs=Math.max(2,Math.min(5,Math.floor(W/(7*30))));lowC=60-12*Math.floor(octs/2)};
 const ro=new ResizeObserver(resize);ro.observe(cv);
 
 let colors={};const probe=document.createElement('i');probe.style.display='none';document.body.append(probe);
@@ -250,41 +251,57 @@ const readColors=()=>{colors={wk:col('--white-key'),bk:col('--black-key'),line:c
 readColors();new MutationObserver(readColors).observe(document.documentElement,{attributes:true,attributeFilter:['data-theme']});
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change',readColors);
 
+const isBlack=n=>BLACK.includes(((n%12)+12)%12);
+function geo(){
+  const whites=octs*7+1,ww=W/whites,bw=ww*0.6,kh=Math.max(80,Math.min(170,H*0.3));
+  // x position and width of any key
+  const key=n=>{const o=Math.floor((n-lowC)/12),pc=((n%12)+12)%12,wx=(o*7+WI[pc])*ww;
+    return isBlack(n)?{x:wx+ww-bw/2,w:bw}:{x:wx,w:ww}};
+  const mid=n=>{const k=key(n);return k.x+k.w/2};
+  return{ww,bw,kh,key,mid,hi:lowC+octs*12};
+}
+const rr=(x,y,w,h,r)=>{g.beginPath();g.roundRect?g.roundRect(x,y,w,h,r):g.rect(x,y,w,h);g.fill()};
+
 function draw(){
   requestAnimationFrame(draw);
   if(!W)return;
   const now=performance.now();
   while(hist.length&&now-hist[0].t>SECS*1000+500)hist.shift();
-  // follow the music: centre on recent notes
-  const recent=hist.filter(h=>h.n!==null&&now-h.t<1500);
-  if(recent.length){const avg=recent.reduce((s,h)=>s+h.n,0)/recent.length;center+=(avg-center)*0.05}
-  const lo=center-SPAN/2,rowH=H/SPAN,y=m=>H-(m-lo+0.5)*rowH,x=t=>KEYS+(W-KEYS)*(1-(now-t)/(SECS*1000));
+  // keep the played note on screen, moving a whole octave at a time
+  if(cur!==null){while(cur<lowC)lowC-=12;while(cur>lowC+octs*12)lowC+=12}
+  const G=geo(),top=H-G.kh,yT=t=>top*(1-(now-t)/(SECS*1000)),inR=n=>n>=lowC&&n<=G.hi;
   g.clearRect(0,0,W,H);
-  for(let n=Math.floor(lo)-1;n<=Math.ceil(lo+SPAN)+1;n++){
-    const blk=BLACK.includes(((n%12)+12)%12),yy=y(n)-rowH/2;
-    g.fillStyle=blk?colors.bk:colors.wk;g.fillRect(KEYS,yy,W-KEYS,rowH);
-    if(n%12===0){g.fillStyle=colors.line;g.fillRect(KEYS,yy+rowH-1,W-KEYS,1)}
-    // keyboard
-    g.fillStyle=n===cur?colors.hot:(blk?'#151515':'#f4f4f2');
-    g.fillRect(0,yy+0.5,blk?KEYS*0.62:KEYS,rowH-1);
-    if(n%12===0&&rowH>9){g.fillStyle=n===cur?'#fff':'#666';g.font='600 11px Inter,sans-serif';g.textBaseline='middle';
-      g.fillText(nameOf(n)+octOf(n),KEYS*0.66>30?4:2,yy+rowH/2)}
-  }
-  g.fillStyle=colors.line;g.fillRect(KEYS,0,1,H);
+  // lanes above the keys
+  for(let n=lowC;n<=G.hi;n++){const k=G.key(n);
+    if(isBlack(n)){g.fillStyle=colors.bk;g.fillRect(k.x,0,k.w,top)}
+    else{g.fillStyle=colors.line;g.globalAlpha=n%12===0?1:0.45;g.fillRect(k.x,0,1,top);g.globalAlpha=1}}
   // note bars
   let s=null;
-  const flush=(e)=>{if(!s)return;const x0=x(s.t),x1=x(e),yy=y(s.n)-rowH/2+1;
-    g.fillStyle=s.n===cur&&e===now?colors.hot:colors.ok;g.globalAlpha=0.85;
-    g.beginPath();g.roundRect?g.roundRect(x0,yy,Math.max(2,x1-x0),rowH-2,Math.min(4,rowH/3)):g.rect(x0,yy,Math.max(2,x1-x0),rowH-2);g.fill();g.globalAlpha=1;
-    if(x1-x0>34&&rowH>12){g.fillStyle='#fff';g.font='600 11px Inter,sans-serif';g.textBaseline='middle';g.fillText(nameOf(s.n)+octOf(s.n),x0+5,yy+rowH/2-1)}
+  const flush=e=>{if(!s)return;if(inR(s.n)){const k=G.key(s.n),y0=yT(s.t),y1=yT(e),pad=isBlack(s.n)?1:Math.max(2,G.ww*0.12),live=s.n===cur&&e===now;
+      g.fillStyle=live?colors.hot:colors.ok;rr(k.x+pad,y0,k.w-pad*2,Math.max(3,y1-y0),Math.min(6,k.w/3));
+      if(y1-y0>22&&k.w>=18){g.fillStyle='#fff';g.font=`600 ${k.w>26?12:10}px Inter,sans-serif`;g.textAlign='center';g.textBaseline='top';g.fillText(nameOf(s.n),k.x+k.w/2,y0+5);g.textAlign='start'}}
     s=null};
   for(const h of hist){if(h.n===null){flush(h.t);continue}if(!s||s.n!==h.n){flush(h.t);s={n:h.n,t:h.t}}}
-  flush(s&&cur===s.n&&now-hist[hist.length-1].t<100?now:(hist.length?hist[hist.length-1].t:now));
-  // exact pitch line
-  g.strokeStyle=colors.ink;g.globalAlpha=0.55;g.lineWidth=1.5;g.beginPath();let pen=false;
-  for(const h of hist){if(h.m===null){pen=false;continue}const px=x(h.t),py=y(h.m);pen?g.lineTo(px,py):g.moveTo(px,py);pen=true}
+  flush(s&&cur===s.n&&hist.length&&now-hist[hist.length-1].t<100?now:(hist.length?hist[hist.length-1].t:now));
+  // exact pitch trace
+  g.strokeStyle=colors.ink;g.globalAlpha=0.5;g.lineWidth=1.5;g.beginPath();let pen=false;
+  for(const h of hist){if(h.m===null||!inR(Math.round(h.m))){pen=false;continue}
+    const f=Math.floor(h.m),px=G.mid(f)+(G.mid(f+1)-G.mid(f))*(h.m-f),py=yT(h.t);pen?g.lineTo(px,py):g.moveTo(px,py);pen=true}
   g.stroke();g.globalAlpha=1;
-  g.fillStyle=colors.hot;g.fillRect(W-2,0,2,H);
+  // keyboard: white keys
+  g.fillStyle='#2a2a2a';g.fillRect(0,top,W,G.kh);
+  for(let n=lowC;n<=G.hi;n++){if(isBlack(n))continue;const k=G.key(n),on=n===cur;
+    g.fillStyle=on?colors.hot:'#fbfbf9';rr(k.x+0.75,top+2,k.w-1.5,G.kh-3,[0,0,5,5]);
+    if(!on){g.fillStyle='rgba(0,0,0,.07)';g.fillRect(k.x+0.75,top+G.kh-9,k.w-1.5,6)}
+    const isC=n%12===0;if(isC||G.ww>=22){g.fillStyle=on?'#fff':(isC?'#222':'#8a8a8a');
+      g.font=`${isC?700:500} ${G.ww>=30?13:11}px Inter,sans-serif`;g.textAlign='center';g.textBaseline='bottom';
+      g.fillText(isC?nameOf(n)+octOf(n):nameOf(n),k.x+k.w/2,top+G.kh-12);g.textAlign='start'}}
+  // black keys on top
+  for(let n=lowC;n<=G.hi;n++){if(!isBlack(n))continue;const k=G.key(n),on=n===cur,bh=G.kh*0.62;
+    g.fillStyle=on?colors.hot:'#141414';rr(k.x,top,k.w,bh,[0,0,4,4]);
+    if(!on){g.fillStyle='rgba(255,255,255,.12)';g.fillRect(k.x+k.w*0.18,top+bh-7,k.w*0.64,3)}}
+  // felt strip where notes meet the keys
+  g.fillStyle=cur!==null?colors.hot:'#8b1d12';g.fillRect(0,top-3,W,4);
 }
 requestAnimationFrame(draw);
 }
